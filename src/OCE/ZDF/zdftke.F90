@@ -683,7 +683,7 @@ CONTAINS
                      &    MIN( zmxlm(ji,jk-1) + e3t(ji,jj,jk-1,Kaa), zmxlm(ji,jk) )
                END_2D
                DO_2Dik( 0, 0, jpkm1, 2, -1 )   ! from the bottom to the surface :
-                  zemxl = MIN( zmxlm(ji,jk+1) + e3t(ji,jj,jk+1,Kaa), zmxlm(ji,jk) )
+                  zemxl = MIN( zmxlm(ji,jk+1) + e3t(ji,jj,jk,Kaa), zmxlm(ji,jk) )
                   zmxlm(ji,jk) = zemxl
                   zmxld(ji,jk) = zemxl
                END_2D
@@ -695,7 +695,7 @@ CONTAINS
                END_2D
                DO_2Dik( 0, 0, jpkm1, 2, -1 )   ! from the bottom to the surface : ldown
                   zmxlm(ji,jk) =   &
-                     &    MIN( zmxlm(ji,jk+1) + e3t(ji,jj,jk+1,Kaa), zmxlm(ji,jk) )
+                     &    MIN( zmxlm(ji,jk+1) + e3t(ji,jj,jk,Kaa), zmxlm(ji,jk) )
                END_2D
                DO_2Dik( 0, 0, 2, jpkm1, 1 )
                   zemlm = MIN ( zmxld(ji,jk),  zmxlm(ji,jk) )
