@@ -1,0 +1,81 @@
+name: NEMO-16 targeted official SETTE
+on:
+  push:
+    branches: ['validation/nemo16-sette']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sette-lock-exchange:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 6ad06b0ebeebb7f99fe611a9c84be63caa0b3645
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact submission head
+        run: test "$(git rev-parse HEAD)" = "6ad06b0ebeebb7f99fe611a9c84be63caa0b3645"
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gfortran openmpi-bin libopenmpi-dev libnetcdf-dev libnetcdff-dev libhdf5-dev make perl
+      - name: Prepare isolated build architecture
+        run: |
+          cat > arch/arch-staging_gc.fcm <<'EOF'
+          %NCDF_INC            -I/usr/include
+          %NCDF_LIB            -lnetcdff -lnetcdf
+          %XIOS_INC
+          %XIOS_LIB
+          %CPP                 cpp -Dkey_nosignedzero
+          %FC                  mpif90 -c -cpp
+          %FCFLAGS             -fdefault-real-8 -O1 -fcray-pointer -ffree-line-length-none -fallow-argument-mismatch
+          %FFLAGS              %FCFLAGS
+          %LD                  mpif90
+          %LDFLAGS
+          %FPPFLAGS            -P -traditional
+          %AR                  ar
+          %ARFLAGS             rs
+          %MK                  make
+          %USER_INC            %NCDF_INC
+          %USER_LIB            %NCDF_LIB
+          %CC                  cc
+          %CFLAGS              -O0
+          EOF
+      - name: Run official SETTE LOCK_EXCHANGE restart checks
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/forcing" "$RUNNER_TEMP/validation"
+          cp sette/BATCH_TEMPLATE/sette_batch_template sette/BATCH_TEMPLATE/batch-staging_gc
+          export SETTE_BATCH_CMD=bash
+          export SETTE_BATCH_STAT=true
+          export SETTE_FORCING_DIR="$RUNNER_TEMP/forcing"
+          export SETTE_NEMO_VALIDATION_DIR="$RUNNER_TEMP/validation"
+          cd sette
+          bash ./sette.sh -n LOCK_EXCHANGE -m staging_gc -X -A -u -w -r -x RESTART -p "COMPILE_BASELINE RUN_REFERENCE RUN_TESTS" 2>&1 | tee "$RUNNER_TEMP/sette.log"
+          cd ..
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p=Path(os.environ["RUNNER_TEMP"])/"validation"
+          files=list(p.rglob("run.stat"))
+          print("SETTE run.stat files:", [str(x.relative_to(p)) for x in files])
+          assert files, "No SETTE run.stat artifacts"
+          ref=[x for x in files if x.parent.name=="LONG"]
+          rst=[x for x in files if x.parent.name=="SHORT"]
+          if not ref or not rst:
+              ref=[x for x in files if x.parent.name=="REF"]
+              rst=[x for x in files if x.parent.name=="RST"]
+          assert ref and rst, "Missing reference/restart output"
+          a=ref[0].read_text().splitlines()
+          b=rst[0].read_text().splitlines()
+          print("Reference and restart lines:",len(a),len(b))
+          assert b and a[-len(b):]==b, "Restart run.stat is not bitwise identical"
+          print("Official SETTE restart run.stat: identical")
+          PY
+      - name: Diagnostics
+        if: always()
+        run: |
+          if test -f sette/output.sette; then tail -100 sette/output.sette; fi
+          if test -f "$RUNNER_TEMP/sette.log"; then tail -80 "$RUNNER_TEMP/sette.log"; fi
