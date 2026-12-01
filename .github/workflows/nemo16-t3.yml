@@ -1,0 +1,102 @@
+name: NEMO-16 Staging T3
+on:
+  push:
+    branches: ['validation/nemo16-t3']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-column-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 6ad06b0ebeebb7f99fe611a9c84be63caa0b3645
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact submission head and two-commit delta
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "6ad06b0ebeebb7f99fe611a9c84be63caa0b3645"
+          test "$(git rev-parse HEAD^)" = "cf405f9f6cef0a520fa9c841d73fa413b0caf4d9"
+          test "$(git rev-parse HEAD^^)" = "5e93290a311308cb8258878fe285b96a11e0f5b8"
+          git diff --check HEAD^^ HEAD
+          git diff --stat HEAD^^ HEAD
+          gfortran --version
+      - name: RED on test-only commit
+        run: |
+          set -euo pipefail
+          git checkout --detach cf405f9f6cef0a520fa9c841d73fa413b0caf4d9
+          if python3 tests/TKE_MIXING_LENGTH/test_mixing_length.py > "$RUNNER_TEMP/red.log" 2>&1; then
+            echo "Unexpected baseline success"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/red.log"
+          grep -F "Mixing-length regression:" "$RUNNER_TEMP/red.log"
+          grep -E "nn_mxl=2: MISMATCH" "$RUNNER_TEMP/red.log"
+          grep -E "nn_mxl=3: MISMATCH" "$RUNNER_TEMP/red.log"
+      - name: GREEN on exact submission head
+        run: |
+          set -euo pipefail
+          git checkout --detach 6ad06b0ebeebb7f99fe611a9c84be63caa0b3645
+          python3 tests/TKE_MIXING_LENGTH/test_mixing_length.py
+  native-model-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 6ad06b0ebeebb7f99fe611a9c84be63caa0b3645
+          persist-credentials: false
+      - name: Verify exact submission head
+        run: test "$(git rev-parse HEAD)" = "6ad06b0ebeebb7f99fe611a9c84be63caa0b3645"
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gfortran openmpi-bin libopenmpi-dev libnetcdf-dev libnetcdff-dev libhdf5-dev make perl
+      - name: Prepare isolated build architecture
+        run: |
+          cat > arch/arch-staging_gc.fcm <<'EOF'
+          %NCDF_INC            -I/usr/include
+          %NCDF_LIB            -lnetcdff -lnetcdf
+          %XIOS_INC
+          %XIOS_LIB
+          %CPP                 cpp -Dkey_nosignedzero
+          %FC                  mpif90 -c -cpp
+          %FCFLAGS             -fdefault-real-8 -O1 -fcray-pointer -ffree-line-length-none -fallow-argument-mismatch
+          %FFLAGS              %FCFLAGS
+          %LD                  mpif90
+          %LDFLAGS
+          %FPPFLAGS            -P -traditional
+          %AR                  ar
+          %ARFLAGS             rs
+          %MK                  make
+          %USER_INC            %NCDF_INC
+          %USER_LIB            %NCDF_LIB
+          %CC                  cc
+          %CFLAGS              -O0
+          EOF
+      - name: Build official LOCK_EXCHANGE without XIOS
+        run: |
+          set -euo pipefail
+          ./makenemo -n STAGING_LOCK -a LOCK_EXCHANGE -m staging_gc -j 4 --del_key 'key_xios' -y 2>&1 | tee build.log
+          test -x tests/STAGING_LOCK/EXP00/nemo
+      - name: Smoke full model with TKE mixing modes 2 and 3
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          for mode in 2 3; do
+            work="$RUNNER_TEMP/tke-$mode"
+            mkdir -p "$work"
+            cp -L tests/STAGING_LOCK/EXP00/namelist_ref "$work/namelist_ref"
+            cp tests/LOCK_EXCHANGE/EXPREF/namelist_FCT2_flux_ubs_cfg "$work/namelist_cfg"
+            sed -i -E 's/^([[:space:]]*nn_itend[[:space:]]*=[[:space:]]*)[0-9]+/\120/; s/^([[:space:]]*ln_zdfcst[[:space:]]*=[[:space:]]*)\.true\./\1.false./' "$work/namelist_cfg"
+            sed -i '/ln_zdfcst[[:space:]]*=/a\   ln_zdftke = .true.' "$work/namelist_cfg"
+            printf '\n&namzdf_tke\n nn_mxl=%s\n ln_lc=.false.\n nn_etau=0\n/\n' "$mode" >> "$work/namelist_cfg"
+            (cd "$work"; mpirun -np 1 "$root/tests/STAGING_LOCK/EXP00/nemo" > stdout.log 2>&1) || { tail -100 "$work/stdout.log"; test ! -f "$work/ocean.output" || tail -100 "$work/ocean.output"; exit 1; }
+            test -f "$work/time.step"
+            test "$(tr -d '[:space:]' < "$work/time.step")" = 20
+            grep -i 'nn_mxl' "$work/ocean.output"
+            echo "Full model smoke nn_mxl=$mode completed 20 time steps (uniform grid; not scientific impact validation)"
+          done
